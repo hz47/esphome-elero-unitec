@@ -14,6 +14,21 @@ void EleroCover::dump_config() {
 
 void EleroCover::setup() {
   this->parent_->register_cover(this);
+
+  // Persist the rolling-code counter across reboots. Without this, the counter resets to
+  // 1 on boot; for HA-only control (no physical-remote press to re-sync) that can land
+  // behind what the blind last accepted, so commands get rejected. We save every few
+  // steps and restore one interval AHEAD to cover un-persisted increments - kept small
+  // to stay inside the rolling-code window. sync_counter() still re-aligns to the real
+  // remote whenever it's heard. Key on remote_addr (unique per blind).
+  this->counter_pref_ = global_preferences->make_preference<uint8_t>(this->command_.remote_addr ^ 0x656c726f);
+  uint8_t saved = 0;
+  if(this->counter_pref_.load(&saved)) {
+    uint16_t restored = (uint16_t)saved + ELERO_COUNTER_SAVE_INTERVAL;
+    if(restored > 0xff) restored -= 0xff;   // wrap 256->1 (skip 0, like increase_counter)
+    this->command_.counter = (uint8_t)restored;
+  }
+
   auto restore = this->restore_state_();
   if (restore.has_value()) {
     restore->apply(this);
@@ -173,6 +188,13 @@ void EleroCover::increase_counter() {
     this->command_.counter = 1;
   else
     this->command_.counter += 1;
+
+  // Persist every few steps (not every step) to limit flash wear; ESPHome coalesces the
+  // actual write. The restore in setup() adds the same interval as a forward margin.
+  if(++this->counter_writes_ >= ELERO_COUNTER_SAVE_INTERVAL) {
+    this->counter_writes_ = 0;
+    this->counter_pref_.save(&this->command_.counter);
+  }
 }
 
 void EleroCover::control(const cover::CoverCall &call) {

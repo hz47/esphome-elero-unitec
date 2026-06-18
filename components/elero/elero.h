@@ -47,6 +47,10 @@ static const uint32_t ELERO_TIMEOUT_MOVEMENT = 120000; // poll for up to two min
 static const uint8_t ELERO_SEND_RETRIES = 3;
 static const uint8_t ELERO_SEND_PACKETS = 2;
 
+// Persist the rolling counter every N steps (kept small so the restore margin stays
+// well inside the blind's rolling-code acceptance window).
+static const uint8_t ELERO_COUNTER_SAVE_INTERVAL = 4;
+
 typedef struct {
   uint8_t counter;
   uint32_t blind_addr;

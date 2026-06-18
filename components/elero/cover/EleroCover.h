@@ -76,6 +76,8 @@ class EleroCover : public cover::Cover, public Component {
   std::queue<uint8_t> commands_to_send_;
   uint8_t send_retries_{0};
   uint8_t send_packets_{0};
+  ESPPreferenceObject counter_pref_;   // persist the rolling counter across reboots
+  uint8_t counter_writes_{0};          // steps since last persist
   cover::CoverOperation last_operation_{cover::COVER_OPERATION_OPENING};
 };
 
