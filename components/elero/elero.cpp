@@ -511,9 +511,9 @@ void Elero::interpret_msg() {
   // not a relayed/mesh hop), remember its counter so our own transmits go out one step
   // AHEAD of it. The blind rejects packets whose counter is behind the last it saw.
   if(crc && (src == bwd)) {
-    for(auto &kv : this->address_to_cover_mapping_) {
-      if(kv.second->get_remote_address() == src) {
-        kv.second->sync_counter(cnt);
+    for(auto *cover : this->covers_) {
+      if(cover->get_remote_address() == src) {
+        cover->sync_counter(cnt);
         ESP_LOGD(TAG, "rolling-code: synced our TX counter to %d (remote=0x%06x)", (cnt >= 0xff) ? 1 : cnt + 1, src);
         break;
       }
@@ -521,23 +521,21 @@ void Elero::interpret_msg() {
   }
 
   if((typ == 0xca) || (typ == 0xc9)) { // Status message from a blind
-    // Check if we know the blind
-    // status = payload[6]
-    auto search = this->address_to_cover_mapping_.find(src);
-    if(search != this->address_to_cover_mapping_.end()) {
-      search->second->set_rx_state(payload[6]);
+    // status = payload[6]; route to the cover with this blind address
+    for(auto *cover : this->covers_) {
+      if(cover->get_blind_address() == src) {
+        cover->set_rx_state(payload[6]);
+        break;
+      }
     }
   }
 }
 
 void Elero::register_cover(EleroCover *cover) {
-  uint32_t address = cover->get_blind_address();
-  if(this->address_to_cover_mapping_.find(address) != this->address_to_cover_mapping_.end()) {
-    ESP_LOGE(TAG, "A blind with this address is already registered - this is currently not supported");
-    return;
-  }
-  this->address_to_cover_mapping_.insert({address, cover});
-  cover->set_poll_offset((this->address_to_cover_mapping_.size() - 1) * 5000);
+  // Multiple blinds may share a blind_address (UniTec blinds are told apart by their
+  // remote, not the short dst byte), so keep a plain list rather than an address->cover map.
+  this->covers_.push_back(cover);
+  cover->set_poll_offset((this->covers_.size() - 1) * 5000);
 }
 
 bool Elero::send_command(t_elero_command *cmd) {
