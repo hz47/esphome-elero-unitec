@@ -224,6 +224,10 @@ void EleroCover::start_movement(CoverOperation dir) {
       this->last_operation_ = COVER_OPERATION_CLOSING;
     break;
     case COVER_OPERATION_IDLE:
+      // Make STOP responsive: drop any queued poll/movement packets so the stop
+      // command transmits on the very next cycle instead of waiting behind them.
+      std::queue<uint8_t>().swap(this->commands_to_send_);
+      this->send_packets_ = 0;
       this->commands_to_send_.push(this->command_stop_);
     break;
   }
