@@ -41,8 +41,14 @@ void EleroCover::setup() {
 void EleroCover::loop() {
   uint32_t intvl = this->poll_intvl_;
   uint32_t now = millis();
-  if(this->current_operation != COVER_OPERATION_IDLE) {
-    if((now - ELERO_TIMEOUT_MOVEMENT) < this->movement_start_) // do not poll frequently for an extended period of time
+  // Skip the 2-second movement poll when polling is disabled (poll_interval: never).
+  // For typ-0x45 assumed-state blinds the poll never updates anything (status only
+  // routes on 0xca/0xc9), but it burns a rolling-counter step every 2s and hogs the
+  // single radio during a Stop - drifting our counter past the blind's acceptance
+  // window (the intermittent "doesn't react"). Position is time-based, so
+  // recompute_position / is_at_target / the movement-timeout finalize don't need it.
+  if(this->current_operation != COVER_OPERATION_IDLE && this->poll_intvl_ != 0xFFFFFFFFUL) {
+    if((now - ELERO_TIMEOUT_MOVEMENT) < this->movement_start_)
       intvl = ELERO_POLL_INTERVAL_MOVING;
   }
 
@@ -265,10 +271,13 @@ void EleroCover::start_movement(CoverOperation dir) {
       if(this->send_packets_ > 0)
         this->increase_counter();
       this->send_packets_ = 0;
-      this->commands_to_send_.push(this->command_stop_);
-      this->commands_to_send_.push(this->command_stop_);  // send twice: CCA is off, add margin
+      this->commands_to_send_.push(this->command_stop_);   // one push = 2 on-air packets, same as up/down
     break;
   }
+
+  // Fire packet #1 on the next loop() instead of waiting up to ELERO_DELAY_SEND_PACKETS
+  // (50 ms) for the inter-packet gate - removes dead time from every press (up/down/stop).
+  this->last_command_ = millis() - ELERO_DELAY_SEND_PACKETS - 1;
 
   if(dir == this->current_operation)
     return;
