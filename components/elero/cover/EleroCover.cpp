@@ -44,6 +44,14 @@ void EleroCover::loop() {
       this->commands_to_send_.push(this->command_stop_);
       this->current_operation = COVER_OPERATION_IDLE;
       this->target_position_ = COVER_OPEN;
+    } else if(((this->target_position_ == COVER_OPEN)   && (this->position >= 1.0f)) ||
+              ((this->target_position_ == COVER_CLOSED) && (this->position <= 0.0f))) {
+      // Full open/close: the blind stops itself at the end stop (we send no stop
+      // command). Once our timed position reaches the limit, finalize the state to
+      // IDLE - otherwise the cover stays "opening/closing" and keeps polling for up
+      // to ELERO_TIMEOUT_MOVEMENT (2 minutes).
+      this->current_operation = COVER_OPERATION_IDLE;
+      this->publish_state();
     }
 
     // Publish position every second
