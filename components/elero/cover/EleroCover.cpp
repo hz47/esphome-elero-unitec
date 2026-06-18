@@ -235,8 +235,16 @@ void EleroCover::start_movement(CoverOperation dir) {
       // Make STOP responsive: drop any queued poll/movement packets so the stop
       // command transmits on the very next cycle instead of waiting behind them.
       std::queue<uint8_t>().swap(this->commands_to_send_);
+      // BUGFIX (rolling code): if a command was only partially sent, its counter has
+      // NOT been advanced yet (increase_counter() runs only after a full 2-packet send).
+      // Reusing that counter for STOP makes the blind reject it as a replay and keep
+      // moving. Burn exactly ONE step (only one - jumping further would overshoot the
+      // blind's rolling-code acceptance window) so STOP carries a fresh forward code.
+      if(this->send_packets_ > 0)
+        this->increase_counter();
       this->send_packets_ = 0;
       this->commands_to_send_.push(this->command_stop_);
+      this->commands_to_send_.push(this->command_stop_);  // send twice: CCA is off, add margin
     break;
   }
 
