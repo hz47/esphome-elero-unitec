@@ -94,6 +94,35 @@ Each cover also has a `seed_constant:` (default `0x4751`). If a blind *receives*
 [`tools/recover_seed_constant.py`](tools/recover_seed_constant.py)
 ([guide](docs/finding-the-seed-constant.md)).
 
+## Reliability in a busy channel
+
+Elero blinds relay every packet they hear (a mesh), so after a command the channel stays busy for
+1–2 s. A command sent into that traffic is sometimes missed. The component therefore:
+
+- **repeats every command once, ~1 s later, with the same rolling counter** (the blind treats it
+  as the same press). The repeat is cancelled as soon as a newer command is queued for that blind,
+  or the real remote is heard, so an old DOWN can never follow a STOP.
+- **keeps 0.3 s between transmissions of different blinds**, so group commands don't collide.
+  Repeats wait longer and let first commands go first.
+
+Tune with `ELERO_REPEAT_DELAY` and `ELERO_INTER_COVER_GAP` in `elero.h`.
+
+## Optional: status-check button
+
+`request_status()` sends the Elero check command (0x00) for one blind; it never moves anything.
+Give the cover an `id:` and add a button:
+
+```yaml
+button:
+  - platform: template
+    name: "Rolladen Check Status"
+    entity_category: diagnostic
+    on_press:
+      - lambda: id(my_blind).request_status();
+```
+
+Note: UniTec (len=27) blinds may not answer it (mine don't); the cover stays time-based.
+
 ## Troubleshooting
 
 | Problem | Fix |

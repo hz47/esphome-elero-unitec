@@ -39,18 +39,30 @@ class EleroCover : public cover::Cover, public Component {
   uint32_t get_blind_address() { return this->command_.blind_addr; }
   uint32_t get_remote_address() { return this->command_.remote_addr; }
   // Keep our TX rolling counter just ahead of the real remote's last-seen value.
-  void sync_counter(uint8_t cnt) { this->command_.counter = (cnt >= 0xff) ? 1 : (uint8_t)(cnt + 1); }
+  // Called when the REAL remote is heard: the remote's press supersedes our pending repeat
+  // (e.g. HA DOWN, then STOP on the wall remote within the repeat delay -> no late DOWN).
+  // Unconditional: verified 2026-12-24 (68 own TX, 0 self-syncs) that relayed copies of our own
+  // packets never reach here (relays have bwd != src), so this only fires on a real remote press.
+  void sync_counter(uint8_t cnt) {
+    this->repeat_packets_left_ = 0;
+    this->command_.counter = (cnt >= 0xff) ? 1 : (uint8_t)(cnt + 1);
+  }
   void set_supports_tilt(bool tilt) { this->supports_tilt_ = tilt; }
   void set_seed_constant(uint16_t s) { this->command_.seed_const = s; }
   void set_rx_state(uint8_t state);
   void handle_commands(uint32_t now);
   void recompute_position();
   void start_movement(cover::CoverOperation op);
+  // On-demand status request: queues command_check (0x00). Never moves the blind.
+  void request_status();
   bool is_at_target();
 
  protected:
   void control(const cover::CoverCall &call) override;
   void increase_counter();
+  // Queue a NEW command. Always use this (never commands_to_send_.push directly): it cancels a
+  // pending delayed repeat, so an old command can never be re-sent after a newer one.
+  void queue_command_(uint8_t cmd);
 
   t_elero_command command_ = {
     .counter = 1,
@@ -78,6 +90,11 @@ class EleroCover : public cover::Cover, public Component {
   uint8_t send_packets_{0};
   ESPPreferenceObject counter_pref_;   // persist the rolling counter across reboots
   uint8_t counter_writes_{0};          // steps since last persist
+  // Delayed repeat of the last fully sent command (same counter, see ELERO_REPEAT_DELAY).
+  uint8_t repeat_cmd_{0};
+  uint8_t repeat_counter_{0};
+  uint8_t repeat_packets_left_{0};     // 0 = no repeat pending
+  uint32_t repeat_at_{0};
   cover::CoverOperation last_operation_{cover::COVER_OPERATION_OPENING};
 };
 

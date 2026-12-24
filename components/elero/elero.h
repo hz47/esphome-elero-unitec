@@ -47,6 +47,13 @@ static const uint32_t ELERO_TIMEOUT_MOVEMENT = 120000; // poll for up to two min
 static const uint8_t ELERO_SEND_RETRIES = 3;
 static const uint8_t ELERO_SEND_PACKETS = 2;
 
+// Each command is sent once more (same counter = same press) this long after the first burst,
+// so a burst lost in a busy channel (mesh relays, blind replies) still reaches the blind.
+// Cancelled when any newer command for the same blind is queued (a late DOWN must never follow a STOP).
+static const uint32_t ELERO_REPEAT_DELAY = 1000;
+// Minimum gap between transmissions of DIFFERENT covers (group commands would otherwise collide).
+static const uint32_t ELERO_INTER_COVER_GAP = 300;
+
 // Persist the rolling counter every N steps (kept small so the restore margin stays
 // well inside the blind's rolling-code acceptance window).
 static const uint8_t ELERO_COUNTER_SAVE_INTERVAL = 4;
@@ -95,6 +102,20 @@ class Elero : public spi::SPIDevice<spi::BIT_ORDER_MSB_FIRST, spi::CLOCK_POLARIT
   void interpret_msg();
   void register_cover(EleroCover *cover);
   bool send_command(t_elero_command *cmd);
+  // Shared airtime gate: a cover may transmit if it was the last one on air, or if the last
+  // transmission of another cover is at least ELERO_INTER_COVER_GAP ms ago.
+  bool may_transmit(EleroCover *who, uint32_t now) {
+    return (who == this->last_tx_cover_) || ((now - this->last_tx_time_) >= ELERO_INTER_COVER_GAP);
+  }
+  // Repeats yield to first bursts of other covers: they need twice the gap after another
+  // cover's transmission, so a waiting first command always gets the channel first.
+  bool may_transmit_repeat(EleroCover *who, uint32_t now) {
+    return (who == this->last_tx_cover_) || ((now - this->last_tx_time_) >= 2 * ELERO_INTER_COVER_GAP);
+  }
+  void note_transmit(EleroCover *who, uint32_t now) {
+    this->last_tx_cover_ = who;
+    this->last_tx_time_ = now;
+  }
 
   void set_gdo0_pin(InternalGPIOPin *pin) { gdo0_pin_ = pin; }
   void set_freq0(uint8_t freq) { freq0_ = freq; }
@@ -123,6 +144,8 @@ class Elero : public spi::SPIDevice<spi::BIT_ORDER_MSB_FIRST, spi::CLOCK_POLARIT
   InternalGPIOPin *gdo0_pin_{nullptr};
   ISRInternalGPIOPin gdo0_irq_pin_{nullptr};
   std::vector<EleroCover*> covers_;
+  EleroCover *last_tx_cover_{nullptr};
+  uint32_t last_tx_time_{0};
 };
 
 }  // namespace elero

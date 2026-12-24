@@ -53,7 +53,7 @@ void EleroCover::loop() {
   }
 
   if((now > this->poll_offset_) && (now - this->poll_offset_ - this->last_poll_) > intvl) {
-    this->commands_to_send_.push(this->command_check_);
+    this->queue_command_(this->command_check_);
     this->last_poll_ = now - this->poll_offset_;
   }
 
@@ -62,7 +62,7 @@ void EleroCover::loop() {
   if((this->current_operation != COVER_OPERATION_IDLE) && (this->open_duration_ > 0) && (this->close_duration_ > 0)) {
     this->recompute_position();
     if(this->is_at_target()) {
-      this->commands_to_send_.push(this->command_stop_);
+      this->queue_command_(this->command_stop_);
       this->current_operation = COVER_OPERATION_IDLE;
       this->target_position_ = COVER_OPEN;
     } else if(((this->target_position_ == COVER_OPEN)   && (this->position >= 1.0f)) ||
@@ -100,17 +100,36 @@ bool EleroCover::is_at_target() {
   }
 }
 
+void EleroCover::queue_command_(uint8_t cmd) {
+  // A newer command supersedes any pending repeat of the previous one.
+  this->repeat_packets_left_ = 0;
+  this->commands_to_send_.push(cmd);
+}
+
 void EleroCover::handle_commands(uint32_t now) {
   if((now - this->last_command_) > ELERO_DELAY_SEND_PACKETS) {
     if(this->commands_to_send_.size() > 0) {
+      // Don't key up while another cover's burst is (just) on air.
+      if(!this->parent_->may_transmit(this, now))
+        return;
       this->command_.payload[4] = this->commands_to_send_.front();
       if(this->parent_->send_command(&this->command_)) {
+        this->parent_->note_transmit(this, now);
         this->send_packets_++;
         this->send_retries_ = 0;
         if(this->send_packets_ >= ELERO_SEND_PACKETS) {
+          // Arm ONE delayed repeat of this command with the SAME counter (the blind treats it
+          // as the same press; if the first burst got through, the repeat is a harmless duplicate).
+          this->repeat_cmd_ = this->commands_to_send_.front();
+          this->repeat_counter_ = this->command_.counter;
+          this->repeat_packets_left_ = ELERO_SEND_PACKETS;
+          this->repeat_at_ = now + ELERO_REPEAT_DELAY;
           this->commands_to_send_.pop();
           this->send_packets_ = 0;
           this->increase_counter();
+          // If another command is already queued behind this one, the repeat is moot.
+          if(!this->commands_to_send_.empty())
+            this->repeat_packets_left_ = 0;
         }
       } else {
         ESP_LOGD(TAG, "Retry #%d for blind 0x%02x", this->send_retries_, this->command_.blind_addr);
@@ -122,8 +141,26 @@ void EleroCover::handle_commands(uint32_t now) {
         }
       }
       this->last_command_ = now;
+    } else if((this->repeat_packets_left_ > 0) && ((int32_t)(now - this->repeat_at_) >= 0)) {
+      if(!this->parent_->may_transmit_repeat(this, now))
+        return;
+      // Send the repeat from a copy so command_ (live counter) is untouched.
+      t_elero_command rep = this->command_;
+      rep.counter = this->repeat_counter_;
+      rep.payload[4] = this->repeat_cmd_;
+      ESP_LOGD(TAG, "Repeat cmd 0x%02x cnt %d for remote 0x%06x", this->repeat_cmd_, this->repeat_counter_, this->command_.remote_addr);
+      this->parent_->send_command(&rep);
+      this->parent_->note_transmit(this, now);
+      this->repeat_packets_left_--;
+      this->last_command_ = now;
     }
   }
+}
+
+void EleroCover::request_status() {
+  ESP_LOGI(TAG, "Status request (check 0x%02x) for remote 0x%06x", this->command_check_, this->command_.remote_addr);
+  this->queue_command_(this->command_check_);
+  this->last_command_ = millis() - ELERO_DELAY_SEND_PACKETS - 1;
 }
 
 float EleroCover::get_setup_priority() const { return setup_priority::DATA; }
@@ -219,7 +256,7 @@ void EleroCover::control(const cover::CoverCall &call) {
   if (call.get_tilt().has_value()) {
     auto tilt = *call.get_tilt();
     if(tilt > 0) {
-      this->commands_to_send_.push(this->command_tilt_);
+      this->queue_command_(this->command_tilt_);
       this->tilt = 1.0;
     } else {
       this->tilt = 0.0;
@@ -247,14 +284,14 @@ void EleroCover::start_movement(CoverOperation dir) {
   switch(dir) {
     case COVER_OPERATION_OPENING:
       ESP_LOGV(TAG, "Sending OPEN command");
-      this->commands_to_send_.push(this->command_up_);
+      this->queue_command_(this->command_up_);
       // Reset tilt state on movement
       this->tilt = 0.0;
       this->last_operation_ = COVER_OPERATION_OPENING;
     break;
     case COVER_OPERATION_CLOSING:
       ESP_LOGV(TAG, "Sending CLOSE command");
-      this->commands_to_send_.push(this->command_down_);
+      this->queue_command_(this->command_down_);
       // Reset tilt state on movement
       this->tilt = 0.0;
       this->last_operation_ = COVER_OPERATION_CLOSING;
@@ -271,7 +308,7 @@ void EleroCover::start_movement(CoverOperation dir) {
       if(this->send_packets_ > 0)
         this->increase_counter();
       this->send_packets_ = 0;
-      this->commands_to_send_.push(this->command_stop_);   // one push = 2 on-air packets, same as up/down
+      this->queue_command_(this->command_stop_);   // one push = 2 on-air packets, same as up/down
     break;
   }
 
